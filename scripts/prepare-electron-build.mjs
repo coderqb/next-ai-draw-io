@@ -15,6 +15,7 @@ import {
     rmSync,
     statSync,
 } from "node:fs"
+import { spawnSync } from "node:child_process"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -57,8 +58,33 @@ function copyDereferenced(src, dst) {
 const standaloneDir = join(rootDir, ".next", "standalone")
 const staticDir = join(rootDir, ".next", "static")
 const targetDir = join(rootDir, "electron-standalone")
+const bundledDrawioIndex = join(rootDir, "public", "drawio", "index.html")
+const downloadScript = join(rootDir, "scripts", "download-drawio-assets.mjs")
 
 console.log("Preparing Electron build...")
+
+if (!existsSync(bundledDrawioIndex)) {
+    console.warn(
+        "[electron:prepare] public/drawio/index.html not found. Downloading bundled draw.io assets automatically...",
+    )
+
+    const result = spawnSync(process.execPath, [downloadScript], {
+        cwd: rootDir,
+        stdio: "inherit",
+        env: {
+            ...process.env,
+            DRAWIO_REPO_URL:
+                process.env.DRAWIO_REPO_URL ||
+                "https://gitcode.com/gh_mirrors/dr/drawio.git",
+        },
+    })
+
+    if (result.status !== 0 || !existsSync(bundledDrawioIndex)) {
+        throw new Error(
+            "Failed to download bundled draw.io assets. Check network access or set DRAWIO_REPO_URL to a reachable mirror.",
+        )
+    }
+}
 
 // Clean target directory
 if (existsSync(targetDir)) {

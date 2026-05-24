@@ -32,6 +32,7 @@ export default function Home() {
     const [isLoaded, setIsLoaded] = useState(false)
     const [isDrawioReady, setIsDrawioReady] = useState(false)
     const [isElectron, setIsElectron] = useState(false)
+    const [useBundledDrawio, setUseBundledDrawio] = useState(false)
     const [drawioBaseUrl, setDrawioBaseUrl] = useState(
         process.env.NEXT_PUBLIC_DRAWIO_BASE_URL || "https://embed.diagrams.net",
     )
@@ -41,48 +42,91 @@ export default function Home() {
 
     // Load preferences from localStorage after mount
     useEffect(() => {
-        // Restore saved locale and redirect if needed
-        const savedLocale = localStorage.getItem("next-ai-draw-io-locale")
-        if (savedLocale && i18n.locales.includes(savedLocale as Locale)) {
-            const pathParts = pathname.split("/").filter(Boolean)
-            const currentLocale = pathParts[0]
-            if (currentLocale !== savedLocale) {
-                pathParts[0] = savedLocale
-                router.replace(`/${pathParts.join("/")}`)
-                return // Wait for redirect
+        let cancelled = false
+
+        const initializePreferences = async () => {
+            // Restore saved locale and redirect if needed
+            const savedLocale = localStorage.getItem("next-ai-draw-io-locale")
+            if (savedLocale && i18n.locales.includes(savedLocale as Locale)) {
+                const pathParts = pathname.split("/").filter(Boolean)
+                const currentLocale = pathParts[0]
+                if (currentLocale !== savedLocale) {
+                    pathParts[0] = savedLocale
+                    router.replace(`/${pathParts.join("/")}`)
+                    return // Wait for redirect
+                }
+            }
+
+            const savedUi = localStorage.getItem("drawio-theme")
+            if (isDrawioTheme(savedUi)) {
+                setDrawioUi(savedUi)
+            }
+
+            const savedDarkMode = localStorage.getItem(
+                "next-ai-draw-io-dark-mode",
+            )
+            if (savedDarkMode !== null) {
+                const isDark = savedDarkMode === "true"
+                setDarkMode(isDark)
+                document.documentElement.classList.toggle("dark", isDark)
+            } else {
+                const prefersDark = window.matchMedia(
+                    "(prefers-color-scheme: dark)",
+                ).matches
+                setDarkMode(prefersDark)
+                document.documentElement.classList.toggle("dark", prefersDark)
+            }
+
+            // Detect Electron and use bundled draw.io files for offline use
+            // Note: react-drawio uses `new URL(baseUrl)` so we need absolute URL
+            // Include /index.html because Next.js doesn't auto-serve index.html for directories
+            const electronDetected = !!(
+                window as unknown as { electronAPI?: unknown }
+            ).electronAPI
+            if (electronDetected) {
+                if (!cancelled) {
+                    setIsElectron(true)
+                }
+
+                // Prefer bundled draw.io files for offline use, but gracefully
+                // fall back to the default online embed if the bundle wasn't
+                // included in the packaged app.
+                if (!process.env.NEXT_PUBLIC_DRAWIO_BASE_URL) {
+                    const bundledDrawioUrl = `${window.location.origin}/drawio/index.html`
+                    try {
+                        const response = await fetch(bundledDrawioUrl, {
+                            cache: "no-store",
+                        })
+
+                        if (response.ok) {
+                            if (!cancelled) {
+                                setDrawioBaseUrl(bundledDrawioUrl)
+                                setUseBundledDrawio(true)
+                            }
+                        } else {
+                            console.warn(
+                                `[draw.io] Bundled draw.io not found (${response.status}), falling back to online embed.`,
+                            )
+                        }
+                    } catch (error) {
+                        console.warn(
+                            "[draw.io] Failed to load bundled draw.io, falling back to online embed.",
+                            error,
+                        )
+                    }
+                }
+            }
+
+            if (!cancelled) {
+                setIsLoaded(true)
             }
         }
 
-        const savedUi = localStorage.getItem("drawio-theme")
-        if (isDrawioTheme(savedUi)) {
-            setDrawioUi(savedUi)
-        }
+        void initializePreferences()
 
-        const savedDarkMode = localStorage.getItem("next-ai-draw-io-dark-mode")
-        if (savedDarkMode !== null) {
-            const isDark = savedDarkMode === "true"
-            setDarkMode(isDark)
-            document.documentElement.classList.toggle("dark", isDark)
-        } else {
-            const prefersDark = window.matchMedia(
-                "(prefers-color-scheme: dark)",
-            ).matches
-            setDarkMode(prefersDark)
-            document.documentElement.classList.toggle("dark", prefersDark)
+        return () => {
+            cancelled = true
         }
-
-        // Detect Electron and use bundled draw.io files for offline use
-        // Note: react-drawio uses `new URL(baseUrl)` so we need absolute URL
-        // Include /index.html because Next.js doesn't auto-serve index.html for directories
-        const electronDetected =
-            !process.env.NEXT_PUBLIC_DRAWIO_BASE_URL &&
-            !!(window as unknown as { electronAPI?: unknown }).electronAPI
-        if (electronDetected) {
-            setIsElectron(true)
-            setDrawioBaseUrl(`${window.location.origin}/drawio/index.html`)
-        }
-
-        setIsLoaded(true)
     }, [pathname, router])
 
     const handleDrawioLoad = useCallback(() => {
@@ -177,7 +221,7 @@ export default function Home() {
                                     className={`h-full w-full ${isDrawioReady ? "" : "invisible absolute inset-0"}`}
                                 >
                                     <DrawIoEmbed
-                                        key={`${drawioUi}-${darkMode}-${currentLang}-${isElectron}`}
+                                        key={`${drawioUi}-${darkMode}-${currentLang}-${isElectron}-${useBundledDrawio}`}
                                         ref={drawioRef}
                                         autosave
                                         onAutoSave={handleDiagramAutoSave}
@@ -194,8 +238,10 @@ export default function Home() {
                                             dark:
                                                 darkMode || drawioUi === "dark",
                                             lang: currentLang,
-                                            // Enable offline mode in Electron to disable external service calls
-                                            ...(isElectron && {
+                                            // Only enable offline mode when the
+                                            // bundled draw.io assets are actually
+                                            // available inside the app package.
+                                            ...(useBundledDrawio && {
                                                 offline: true,
                                             }),
                                         }}
